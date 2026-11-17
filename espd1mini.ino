@@ -1091,12 +1091,8 @@ void menuAction(int item) {
 
       WiFiManager wm;
       wm.resetSettings();
-      // ESP8266 SDK flash'inda kalan eski SSID/sifreyi de sil.
-      // disconnect(false) eski agi birakiyordu, cihaz yine ona baglaniyordu.
-      WiFi.persistent(true);
-      WiFi.disconnect(true);
-      ESP.eraseConfig();
-      delay(500);
+      WiFi.disconnect(false);
+      delay(300);
 
       drawStatus("WiFi Unutuldu!", "Yeniden basliyor...");
       delay(1500);
@@ -1124,16 +1120,14 @@ void setup() {
   u8g2.sendBuffer();
   delay(1200);
 
-  // ESP8266 varsayilan STA+AP; STA+AP bazen hedef aga baglanmayi bozar.
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
   WiFi.persistent(true);
 
   drawStatus("WiFi Baglaniyor", "Kayitli ag...");
 
   WiFiManager wm;
   wm.setDebugOutput(true);
-  wm.setConnectTimeout(20);
+  wm.setConnectTimeout(60);
+  wm.setConnectRetries(2);
   wm.setAPCallback([](WiFiManager* mgr) {
     u8g2.clearBuffer();
     u8g2.setFont(u8g2_font_7x13B_tr);
@@ -1145,11 +1139,11 @@ void setup() {
     u8g2.sendBuffer();
     Serial.println("[WiFiManager] Portal acildi: GARDASOFT_AP");
   });
-  // Kayit callback'inde restart YAPMA: flash yazimi bitmeden
-  // kesilince yeni SSID kayboluyor, eski ag tekrar kullaniliyordu.
   wm.setSaveConfigCallback([]() {
-    Serial.println("[WiFiManager] Yeni ag kaydedildi.");
-    drawStatus("Kaydedildi!", "Baglaniyor...");
+    Serial.println("[WiFiManager] Kaydedildi, yeniden baslatiliyor...");
+    drawStatus("Kaydedildi!", "Yeniden basliyor...");
+    delay(1500);
+    ESP.restart();
   });
 
   bool wmOK = wm.autoConnect("GARDASOFT_AP");
