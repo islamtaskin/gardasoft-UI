@@ -22,8 +22,10 @@ struct ChannelConfig {
 
 ChannelConfig channels[8];
 char cc320_serial[16]  = "---";
-char cc320_version[16] = "---";
+char cc320_hw[16]      = "---"; // Donanim versiyonu (orn: HW001)
+char cc320_sw[16]      = "---"; // Yazilim versiyonu (orn: V026)
 int  encoderMode       = 0;   // RE0=Kapali, RE1=TekFaz, RE2=Quadrature
+char triggerPeriodStr[16] = "---";  // Dahili tetik periyodu (ST ilk satiri)
 
 char cc320_ip[16]      = "192.168.1.100";
 char ip_history[3][16] = {"", "", ""};
@@ -208,6 +210,29 @@ void saveToCC320EEPROM() {
   Serial.println(">> AW komutu gonderildi: Ayarlar CC320 EEPROM'una kalici kaydedildi.");
 }
 
+void parseVersionInfo(const String& text) {
+  // Ornek: "VRCC320(HW001) V026" veya "(HW001) V026, serial number 215413"
+  int hwIdx = text.indexOf("HW");
+  if (hwIdx != -1) {
+    int end = hwIdx + 2;
+    while (end < (int)text.length() && (isDigit(text[end]) || text[end] == '.')) end++;
+    if (end > hwIdx + 2) {
+      strlcpy(cc320_hw, text.substring(hwIdx, end).c_str(), sizeof(cc320_hw));
+    }
+  }
+  int searchStart = 0;
+  if (text.startsWith("VR")) searchStart = 2;
+  for (int i = searchStart; i < (int)text.length() - 1; i++) {
+    if ((text[i] == 'V' || text[i] == 'v') && isDigit(text[i + 1])) {
+      int end = i + 1;
+      while (end < (int)text.length() && (isDigit(text[end]) || text[end] == '.')) end++;
+      String sw = "V" + text.substring(i + 1, end);
+      strlcpy(cc320_sw, sw.c_str(), sizeof(cc320_sw));
+      break;
+    }
+  }
+}
+
 void fetchSerialNumber(const char* ip) {
   strlcpy(cc320_serial, "---", sizeof(cc320_serial));
 
@@ -237,6 +262,9 @@ void fetchSerialNumber(const char* ip) {
             String sn = buffer.substring(digitStart, digitEnd);
             sn.trim();
             strlcpy(cc320_serial, sn.c_str(), sizeof(cc320_serial));
+            if (strcmp(cc320_hw, "---") == 0 || strcmp(cc320_sw, "---") == 0) {
+              parseVersionInfo(buffer);
+            }
             Serial.print("Seri Numarasi (HTTP): "); Serial.println(cc320_serial);
             http.stop();
             return;
@@ -327,6 +355,59 @@ int parseFlags(const String& line) {
   return fl;
 }
 
+//  Gosterim Yardimcilari
+// "100.00ms" / "8.000ms" -> "100ms" / "8ms", "0.100s" -> "0.1s"
+String shortVal(const char* s) {
+  String v = String(s);
+  int u = 0;
+  while (u < (int)v.length() && (isDigit(v[u]) || v[u] == '.')) u++;
+  String num  = v.substring(0, u);
+  String unit = v.substring(u);
+  if (num.indexOf('.') != -1) {
+    while (num.endsWith("0")) num.remove(num.length() - 1);
+    if (num.endsWith(".")) num.remove(num.length() - 1);
+  }
+  return num + unit;
+}
+
+// Bayraklari yan yana ciz: I O G E F R P. Aktif olanin arka plani dolu
+void drawFlags(int flags, int y) {
+  const char letters[7] = {'I', 'O', 'G', 'E', 'F', 'R', 'P'};
+  const int  bits[7]    = {1, 2, 4, 8, 16, 32, 64};
+  u8g2.setFont(u8g2_font_6x10_tr);
+  for (int i = 0; i < 7; i++) {
+    int x = 4 + i * 17;
+    char s[2] = { letters[i], 0 };
+    if (flags & bits[i]) {
+      u8g2.drawBox(x, y, 15, 10);
+      u8g2.setDrawColor(0);
+      u8g2.drawStr(x + 5, y + 8, s);
+      u8g2.setDrawColor(1);
+    } else {
+      u8g2.drawFrame(x, y, 15, 10);
+      u8g2.drawStr(x + 5, y + 8, s);
+    }
+  }
+}
+
+// "1.000s" / "40.000ms" -> ms cinsinden sade metin ("1000", "40")
+String periodToMsText(const char* s) {
+  String v = String(s);
+  int u = 0;
+  while (u < (int)v.length() && (isDigit(v[u]) || v[u] == '.')) u++;
+  if (u == 0) return "";
+  float n = v.substring(0, u).toFloat();
+  String unit = v.substring(u);
+  unit.trim();
+  unit.toLowerCase();
+  if (unit == "s") n *= 1000.0;
+  else if (unit == "us") n /= 1000.0;
+  String out = String(n, 3);
+  while (out.endsWith("0")) out.remove(out.length() - 1);
+  if (out.endsWith(".")) out.remove(out.length() - 1);
+  return out;
+}
+
 //  Mod ve Tetik Ismi Yardimcilari 
 const char* getModeName(int mode) {
   switch (mode) {
@@ -381,12 +462,51 @@ void refreshChannel(int ch) {
   else strlcpy(channels[idx].width_str, "0ms", sizeof(channels[idx].width_str));
 }
 
+//  Genel Ayarlar: ST ilk satiri ("No encoder, trigger period = 1.000s")
+void readGeneralSettings() {
+  // Encoder modunu ST komutundan belirle (RE tek basina Err4 verir)
+  while (cc320Client.available()) cc320Client.read();
+  cc320Client.print("ST\r");
+  String stAll = readCC320Response(1000);
+
+  if (stAll.indexOf("1-wire") != -1 || stAll.indexOf("1 wire") != -1 || stAll.indexOf("RE1") != -1) {
+    encoderMode = 1;
+  } else if (stAll.indexOf("2-wire") != -1 || stAll.indexOf("quad") != -1 || stAll.indexOf("RE2") != -1) {
+    encoderMode = 2;
+  } else {
+    encoderMode = 0;
+  }
+
+  // Dahili tetik periyodu
+  strlcpy(triggerPeriodStr, "---", sizeof(triggerPeriodStr));
+  int pIdx = stAll.indexOf("period");
+  if (pIdx != -1) {
+    int eq = stAll.indexOf('=', pIdx);
+    if (eq != -1) {
+      int endCR = stAll.indexOf('\r', eq);
+      int endLF = stAll.indexOf('\n', eq);
+      int end = endCR;
+      if (end == -1 || (endLF != -1 && endLF < end)) end = endLF;
+      if (end == -1) end = stAll.indexOf('>', eq);
+      if (end == -1) end = stAll.length();
+      String p = stAll.substring(eq + 1, end);
+      p.trim();
+      if (p.length() > 0) strlcpy(triggerPeriodStr, p.c_str(), sizeof(triggerPeriodStr));
+    }
+  }
+  Serial.printf("[ST Genel Ayarlar]: RE%d | Tetik periyodu: %s\n", encoderMode, triggerPeriodStr);
+  Serial.println("==========================================\n");
+}
+
 //  Versiyon ve 8 Kanal Bilgisini TEK TEK Cekme 
 bool fetchCC320Data() {
   Serial.println("\n==========================================");
   Serial.println("  GARDASOFT CC320 VERILERI CEKILIYOR...");
   Serial.println("==========================================");
   drawStatus("Veriler Aliniyor", "Lutfen Bekleyin...");
+
+  strlcpy(cc320_hw, "---", sizeof(cc320_hw));
+  strlcpy(cc320_sw, "---", sizeof(cc320_sw));
 
   while (cc320Client.available()) cc320Client.read();
   cc320Client.print("VR\r");
@@ -395,12 +515,26 @@ bool fetchCC320Data() {
   vrResp.replace("\r", "");
   vrResp.replace("\n", "");
   vrResp.trim();
+  Serial.print("[VR] Ham Yanit       : "); Serial.println(vrResp);
   if (vrResp.length() > 0) {
-    strlcpy(cc320_version, vrResp.c_str(), sizeof(cc320_version));
+    parseVersionInfo(vrResp);
   }
-  Serial.print("[VR] Firmware Surumu : V"); Serial.println(cc320_version);
 
   fetchSerialNumber(cc320_ip);
+
+  // Hem VR hem HTTP'den SW bulunamadiysa ve VR sadece sayi donduyse (orn: "026")
+  if (strcmp(cc320_sw, "---") == 0 && vrResp.length() > 0) {
+    String clean = vrResp;
+    if (clean.startsWith("VR")) clean = clean.substring(2);
+    clean.trim();
+    if (clean.length() > 0 && isDigit(clean[0])) {
+      String sw = "V" + clean;
+      strlcpy(cc320_sw, sw.c_str(), sizeof(cc320_sw));
+    }
+  }
+
+  Serial.print("[HW] Donanim Surumu  : "); Serial.println(cc320_hw);
+  Serial.print("[SW] Yazilim Surumu  : "); Serial.println(cc320_sw);
   Serial.print("[SN] Seri Numarasi   : "); Serial.println(cc320_serial);
   Serial.println("------------------------------------------");
 
@@ -420,19 +554,7 @@ bool fetchCC320Data() {
 
   Serial.println("==========================================\n");
 
-  // Encoder modunu ST komutundan belirle (RE tek basina Err4 verir)
-  while (cc320Client.available()) cc320Client.read();
-  cc320Client.print("ST\r");
-  String stAll = readCC320Response(1000);
-  if (stAll.indexOf("1-wire") != -1 || stAll.indexOf("1 wire") != -1 || stAll.indexOf("RE1") != -1) {
-    encoderMode = 1;
-  } else if (stAll.indexOf("2-wire") != -1 || stAll.indexOf("quad") != -1 || stAll.indexOf("RE2") != -1) {
-    encoderMode = 2;
-  } else {
-    encoderMode = 0;
-  }
-  Serial.printf("[ST Encoder Durumu]: RE%d\n", encoderMode);
-  Serial.println("==========================================\n");
+  readGeneralSettings();
 
   return true;
 }
@@ -710,6 +832,81 @@ void changeEncoderScreen() {
   }
 }
 
+//  Bayrak (Flags) Duzenleme Ekrani (D Tusu)
+void changeFlagsScreen(int chIdx) {
+  const int  bits[7]  = {1, 2, 4, 8, 16, 32, 64};
+  const char* names[7] = {
+    "I: Dusen Kenar",
+    "O: Ters Cikis",
+    "G: Ters Gate",
+    "E: Eth Mesaj",
+    "F: FIFO Kuyruk",
+    "R: Resync Mod",
+    "P: Resync Yok"
+  };
+
+  int tempFlags = channels[chIdx].flags;
+  int sel = 0;
+
+  while (true) {
+    heartbeat();
+
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    String header = "BAYRAKLAR (CH" + String(chIdx + 1) + ")";
+    u8g2.drawStr(4, 11, header.c_str());
+    u8g2.drawHLine(0, 13, 128);
+
+    // 7 bayrak kutusu yan yana (aktif = dolu, pasif = cerceve)
+    drawFlags(tempFlags, 17);
+
+    // Secili bayragin altina imlec cubugu
+    int curX = 4 + sel * 17;
+    u8g2.drawBox(curX + 1, 29, 13, 2);
+
+    // Secili bayragin adi ve durumu
+    u8g2.setFont(u8g2_font_6x10_tr);
+    u8g2.drawStr(4, 43, names[sel]);
+    String stateStr = String("Durum: ") + ((tempFlags & bits[sel]) ? "ACIK" : "KAPALI");
+    u8g2.drawStr(4, 54, stateStr.c_str());
+
+    // Alt tus ipucu
+    u8g2.setFont(u8g2_font_4x6_tr);
+    u8g2.drawStr(2, 63, "2/8:Gez A:Deg #:Kaydet *:Iptal");
+    u8g2.sendBuffer();
+
+    char k = readKey();
+    if (k == '2' || k == '4') {
+      sel = (sel - 1 + 7) % 7;
+    } else if (k == '8' || k == '6') {
+      sel = (sel + 1) % 7;
+    } else if (k == 'A' || k == '5') {
+      tempFlags ^= bits[sel];
+    } else if (k == '*') {
+      return; // Iptal
+    } else if (k == '#') {
+      drawStatus("Kaydediliyor...", "Bayraklar");
+      int chNum = chIdx + 1;
+      String rsCmd = "RS" + String(chNum) + "," +
+                     String(channels[chIdx].mode) + "," +
+                     String(channels[chIdx].trigger) + "," +
+                     String(channels[chIdx].gate) + "," +
+                     String(tempFlags);
+      if (sendCC320Command(rsCmd)) {
+        saveToCC320EEPROM();
+        refreshChannel(chNum);
+        drawStatus("Bayraklar", "Kaydedildi!");
+        delay(800);
+      } else {
+        drawStatus("Hata!", "Bayrak yazilamadi");
+        delay(1200);
+      }
+      return;
+    }
+    delay(15);
+  }
+}
+
 //  3. EKRAN: Kanal Detay ve Ayar Ekrani 
 void channelDetailScreen(int chIdx) {
   while (true) {
@@ -724,23 +921,21 @@ void channelDetailScreen(int chIdx) {
 
     // Parametreler
     u8g2.setFont(u8g2_font_6x10_tr);
-    String dlStr = "DL: " + String(channels[chIdx].delay_str);
+    String dlStr = "DL: " + shortVal(channels[chIdx].delay_str);
     u8g2.drawStr(4, 25, dlStr.c_str());
 
-    String plStr = "PL: " + String(channels[chIdx].width_str);
+    String plStr = "PL: " + shortVal(channels[chIdx].width_str);
     u8g2.drawStr(4, 35, plStr.c_str());
 
     String ipStr = "IP: " + getTriggerName(channels[chIdx].trigger);
     u8g2.drawStr(4, 45, ipStr.c_str());
 
-    // Encoder modu goster
-    const char* reNamesD[] = {"RE0:Kapali", "RE1:TekFaz", "RE2:Quad"};
-    String reStr = String("RE: ") + reNamesD[encoderMode];
-    u8g2.drawStr(4, 55, reStr.c_str());
+    // Bayraklar: I O G E F R P (aktif olanin arka plani dolu)
+    drawFlags(channels[chIdx].flags, 47);
 
     // Alt Kontrol Tuslari
     u8g2.setFont(u8g2_font_4x6_tr);
-    u8g2.drawStr(2, 63, "A:DL B:PL C:IP D:Enc 0:Test *:Geri");
+    u8g2.drawStr(2, 63, "A:DL B:PL C:IP D:Flg 0:Tst *:Gr");
     u8g2.sendBuffer();
 
     char k = readKey();
@@ -748,7 +943,7 @@ void channelDetailScreen(int chIdx) {
       return; // Kanal listesine geri don
     } 
     else if (k == 'A') { // Gecikme (DL) Degistir
-      String newDL = numericEntryScreen("YENI GECIKME (ms):", channels[chIdx].delay_str);
+      String newDL = numericEntryScreen("YENI GECIKME (ms):", shortVal(channels[chIdx].delay_str));
       if (newDL.length() > 0) {
         drawStatus("Kaydediliyor...", (newDL + "ms").c_str());
         // RT komutu: RTc,p,d (c:kanal, p:darbe/PL, d:gecikme/DL)
@@ -766,7 +961,7 @@ void channelDetailScreen(int chIdx) {
       }
     } 
     else if (k == 'B') { // Darbe (PL) Degistir
-      String newPL = numericEntryScreen("YENI DARBE (ms):", channels[chIdx].width_str);
+      String newPL = numericEntryScreen("YENI DARBE (ms):", shortVal(channels[chIdx].width_str));
       if (newPL.length() > 0) {
         drawStatus("Kaydediliyor...", (newPL + "ms").c_str());
         int chNum = chIdx + 1;
@@ -785,8 +980,8 @@ void channelDetailScreen(int chIdx) {
     else if (k == 'C') { // Tetik Kaynagi Degistir
       changeTriggerScreen(chIdx);
     }
-    else if (k == 'D') { // Encoder Modu Degistir (RE)
-      changeEncoderScreen();
+    else if (k == 'D') { // Bayraklari Degistir
+      changeFlagsScreen(chIdx);
     }
     else if (k == '0') { // Test Tetigi Cak
       int trig = channels[chIdx].trigger;
@@ -808,8 +1003,80 @@ void channelDetailScreen(int chIdx) {
   }
 }
 
-//  2. EKRAN: Kanal Listesi (CH1 - CH8) 
+//  Genel Ayarlar Ekrani (Encoder + Dahili Tetik Periyodu)
+void generalSettingsScreen() {
+  const char* reShort[3] = {"Kapali", "TekFaz", "Quad"};
+  int sel = 0;
+
+  while (true) {
+    heartbeat();
+
+    int reIdx = (encoderMode >= 0 && encoderMode <= 2) ? encoderMode : 0;
+    String rows[3];
+    rows[0] = String("Encoder: ") + reShort[reIdx];
+    rows[1] = String("Tetik Per: ") + shortVal(triggerPeriodStr);
+    rows[2] = "Encoder Sayac";
+
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    u8g2.drawStr(8, 11, "GENEL AYARLAR");
+    u8g2.drawHLine(0, 13, 128);
+
+    u8g2.setFont(u8g2_font_6x10_tr);
+    for (int i = 0; i < 3; i++) {
+      int y = 25 + (i * 13);
+      if (i == sel) {
+        u8g2.drawBox(0, y - 10, 128, 12);
+        u8g2.setDrawColor(0);
+        u8g2.drawStr(4, y, rows[i].c_str());
+        u8g2.setDrawColor(1);
+      } else {
+        u8g2.drawStr(4, y, rows[i].c_str());
+      }
+    }
+
+    u8g2.setFont(u8g2_font_4x6_tr);
+    u8g2.drawStr(2, 63, "2:^ 8:v #:Sec *:Geri");
+    u8g2.sendBuffer();
+
+    char k = readKey();
+    if (k == '2') {
+      sel = (sel - 1 + 3) % 3;
+    } else if (k == '8') {
+      sel = (sel + 1) % 3;
+    } else if (k == '*') {
+      return;
+    } else if (k == '#') {
+      if (sel == 0) {
+        changeEncoderScreen();
+      } else if (sel == 1) {
+        // Dahili tetik periyodu: RB1,<sure>  (0 = kapali)
+        String newP = numericEntryScreen("TETIK PERIYODU", periodToMsText(triggerPeriodStr));
+        if (newP.length() > 0) {
+          String cmd = "RB1,0";
+          if (newP.toFloat() != 0) cmd = "RB1," + newP + "ms";
+          drawStatus("Kaydediliyor...", cmd.c_str());
+          if (sendCC320Command(cmd)) {
+            saveToCC320EEPROM();
+            readGeneralSettings();
+            drawStatus("Periyot Guncellendi", triggerPeriodStr);
+            delay(900);
+          } else {
+            drawStatus("Hata!", "Periyot yazilamadi");
+            delay(1200);
+          }
+        }
+      } else {
+        encoderCounterScreen();
+      }
+    }
+    delay(15);
+  }
+}
+
+//  2. EKRAN: Kanal Listesi (Genel Ayarlar + CH1 - CH8) 
 void channelListScreen() {
+  const int total = 9;   // 0 = GENEL AYARLAR, 1-8 = CH1-CH8
   int sel = 0;
   int top = 0;
 
@@ -827,10 +1094,16 @@ void channelListScreen() {
     u8g2.setFont(u8g2_font_6x10_tr);
     for (int i = 0; i < 3; i++) {
       int idx = top + i;
-      if (idx >= 8) break;
+      if (idx >= total) break;
 
       int y = 25 + (i * 13);
-      String row = "CH" + String(idx + 1) + ": " + String(channels[idx].delay_str) + "/" + String(channels[idx].width_str);
+      String row;
+      if (idx == 0) {
+        row = "GENEL AYARLAR";
+      } else {
+        int c = idx - 1;
+        row = "CH" + String(c + 1) + ": " + shortVal(channels[c].delay_str) + "/" + shortVal(channels[c].width_str);
+      }
 
       if (idx == sel) {
         u8g2.drawBox(0, y - 10, 128, 12);
@@ -848,11 +1121,12 @@ void channelListScreen() {
 
     char k = readKey();
     if (k == '2') {
-      sel = (sel - 1 + 8) % 8;
+      sel = (sel - 1 + total) % total;
     } else if (k == '8') {
-      sel = (sel + 1) % 8;
+      sel = (sel + 1) % total;
     } else if (k == '#') {
-      channelDetailScreen(sel);
+      if (sel == 0) generalSettingsScreen();
+      else channelDetailScreen(sel - 1);
     } else if (k == '*') {
       return;
     }
@@ -869,18 +1143,21 @@ void deviceInfoScreen() {
 
     u8g2.clearBuffer();
     u8g2.setFont(u8g2_font_7x13B_tr);
-    u8g2.drawStr(4, 11, "GARDASOFT CC320");
-    u8g2.drawHLine(0, 13, 128);
+    u8g2.drawStr(4, 10, "GARDASOFT CC320");
+    u8g2.drawHLine(0, 12, 128);
 
     u8g2.setFont(u8g2_font_6x10_tr);
-    String snLine = "Seri No : " + String(cc320_serial);
-    u8g2.drawStr(4, 25, snLine.c_str());
+    String snLine = "Seri No: " + String(cc320_serial);
+    u8g2.drawStr(2, 23, snLine.c_str());
 
-    String vrLine = "Surum   : V" + String(cc320_version);
-    u8g2.drawStr(4, 37, vrLine.c_str());
+    String hwLine = "Donanim: " + String(cc320_hw);
+    u8g2.drawStr(2, 33, hwLine.c_str());
 
-    String ipLine = "IP      : " + String(cc320_ip);
-    u8g2.drawStr(4, 49, ipLine.c_str());
+    String swLine = "Yazilim: " + String(cc320_sw);
+    u8g2.drawStr(2, 43, swLine.c_str());
+
+    String ipLine = "IP: " + String(cc320_ip);
+    u8g2.drawStr(2, 53, ipLine.c_str());
 
     u8g2.setFont(u8g2_font_4x6_tr);
     u8g2.drawStr(2, 63, "#:Kanallar  *:Geri");
@@ -899,7 +1176,7 @@ void deviceInfoScreen() {
 //  CC320 Baglan 
 bool tryConnectCC320(const char* ip) {
   strlcpy(cc320_ip, ip, sizeof(cc320_ip));
-  drawStatus("CC320 BaglanÃÂ±yor", cc320_ip);
+  drawStatus("CC320 Baglaniyor", cc320_ip);
   Serial.print("CC320 deneniyor: "); Serial.println(cc320_ip);
 
   if (cc320Client.connect(cc320_ip, CC320_PORT)) {

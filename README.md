@@ -13,9 +13,11 @@ Bu proje; endüstriyel aydınlatma ve zamanlama kontrolcüsü olan **Gardasoft C
   - Pals süresi (**PL / Pulse Width**) okuma ve güncelleme.
   - Tetikleme kaynağı (**RS / Trigger Input**) seçimi (IP1-IP8, OP1-OP8 / dahili döngü).
   - Kanal bazlı manuel tetikleme (**MP / Manual Pulse**) testi.
-- **Enkoder Desteği:**
+- **Genel Ayarlar (kanal listesinin en başında):**
   - Enkoder modu yapılandırması (**RE0**: Kapalı, **RE1**: Tek Faz, **RE2**: Quadrature).
+  - Dahili tetik periyodu (**RB1**) okuma ve değiştirme, `0` girilirse kapatma.
   - Canlı enkoder sayacı ekranı (**VL / EN** komutu ile anlık pals sayımı takibi).
+- **Bayrak Yönetimi:** Kanal detayında I, O, G, E, F, R, P bayrakları yan yana gösterilir (aktif olanın arka planı dolu). `D` tuşu ile bayraklar açılıp kapatılarak `RS` + `AW` ile kaydedilebilir.
 - **Endüstriyel Güvenilirlik:** Yapılan her parametre değişikliğinden sonra kalıcı hafızaya otomatik yazma (**AW / Apply & Write**).
 - **Hafif ve Ergonomik Arayüz:** 1.3" I2C OLED ekran üzerinde optimize edilmiş menü tasarımı ve donanımsal sekmesiz (debounced) 4x4 tuş takımı.
 
@@ -54,16 +56,17 @@ ESP8266 üzerindeki standart I2C hattı hem ekran hem de tuş takımı genişlet
  [ 1 ]   [ 2 ] ▲   [ 3 ]     [ A ] (DL / Gecikme)
  [ 4 ]   [ 5 ]     [ 6 ]     [ B ] (PL / Pals Genişliği)
  [ 7 ]   [ 8 ] ▼   [ 9 ]     [ C ] (Trigger / Tetik Kaynağı)
- [ * ]   [ 0 ]     [ # ]     [ D ] (Enkoder Ayarları)
+ [ * ]   [ 0 ]     [ # ]     [ D ] (Bayraklar / Flags)
 (Geri)  (Test)    (Seç/OK)
 ```
 
 - **Menüde:** `2` (Yukarı), `8` (Aşağı), `#` (Seç), `*` (Geri / İptal)
+- **Kanal Listesi:** İlk satır **GENEL AYARLAR** (enkoder, dahili tetik periyodu, enkoder sayacı), altında CH1-CH8.
 - **Kanal Detay Ekranında Kısayollar:**
   - `A`: Gecikme Süresini Değiştir (`DL`)
   - `B`: Pals Genişliğini Değiştir (`PL`)
   - `C`: Tetikleme Kaynağını Değiştir (`RS`)
-  - `D`: Enkoder Modu / Canlı Sayaç Ekranı
+  - `D`: Bayrakları Düzenle (`I, O, G, E, F, R, P`)
   - `0`: Manuel Tetikleme Testi Gönder (`MP`)
 
 ---
