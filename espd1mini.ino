@@ -1417,10 +1417,8 @@ void setup() {
     Serial.println("[WiFiManager] Portal acildi: GARDASOFT_AP");
   });
   wm.setSaveConfigCallback([]() {
-    Serial.println("[WiFiManager] Kaydedildi, yeniden baslatiliyor...");
-    drawStatus("Kaydedildi!", "Yeniden basliyor...");
-    delay(1500);
-    ESP.restart();
+    Serial.println("[WiFiManager] Yeni ag kaydedildi.");
+    drawStatus("Kaydedildi!", "Baglaniyor...");
   });
 
   bool wmOK = wm.autoConnect("GARDASOFT_AP");
