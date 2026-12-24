@@ -44,6 +44,18 @@ int           lastDrawnRssi   = 999;
 bool          lastDrawnWifiOK = false;
 bool          lastDrawnCC320  = false;
 
+// Durum LED'i (LED_BUILTIN = GPIO2 / D4, Active-LOW: LOW=Yanik, HIGH=Sonuk)
+bool          apPortalActive  = false;
+int           ledErrorSteps   = 0;
+unsigned long lastLedToggle   = 0;
+bool          ledIsOn         = false;
+
+// Wi-Fi Baglanti Tani (Serial Monitor'e kesin kopma/hata nedenini yazar)
+WiFiEventHandler wifiConnectedHandler;
+WiFiEventHandler wifiGotIpHandler;
+WiFiEventHandler wifiDisconnectHandler;
+int              lastWifiDisconnectReason = 0;
+
 U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 
 //  Config: LittleFS + JSON 
@@ -166,8 +178,75 @@ void clearPendingHeartbeat() {
   lastHeartbeat = millis();
 }
 
+//  Durum LED'i Kontrolu (Non-blocking, millis() tabanli)
+void setLed(bool on) {
+  ledIsOn = on;
+  digitalWrite(LED_BUILTIN, on ? LOW : HIGH); // Active-LOW (LOW=Yanik, HIGH=Sonuk)
+}
+
+void triggerLedErrorFlash() {
+  ledErrorSteps = 6; // 3 kez hizli yan-son (6 yarim-periyot)
+  lastLedToggle = millis();
+  setLed(true);
+}
+
+void updateStatusLed() {
+  unsigned long now = millis();
+
+  // 1) GARDASOFT_AP kurulum modu -> Sabit yanik
+  if (apPortalActive) {
+    if (!ledIsOn) setLed(true);
+    return;
+  }
+
+  // 2) Komut / iletisim hatasi -> 3 kez hizli flas (100 ms)
+  if (ledErrorSteps > 0) {
+    if (now - lastLedToggle >= 100) {
+      lastLedToggle = now;
+      ledErrorSteps--;
+      if (ledErrorSteps > 0) {
+        setLed(!ledIsOn);
+      } else {
+        setLed(false);
+      }
+    }
+    return;
+  }
+
+  // 3) Wi-Fi kopuk -> Hizli yanip sonme (150 ms)
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastLedToggle >= 150) {
+      lastLedToggle = now;
+      setLed(!ledIsOn);
+    }
+    return;
+  }
+
+  // 4) Wi-Fi var, Gardasoft kopuk -> Yavas yanip sonme (700 ms)
+  if (!cc320Connected) {
+    if (now - lastLedToggle >= 700) {
+      lastLedToggle = now;
+      setLed(!ledIsOn);
+    }
+    return;
+  }
+
+  // 5) Her sey normal (Wi-Fi + CC320 bagli) -> Sonuk
+  if (ledIsOn) setLed(false);
+}
+
+void delayWithLed(unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    updateStatusLed();
+    delay(10);
+  }
+}
+
 //  Heartbeat (Bloklamayan, Yanit Takipli)
 void heartbeat() {
+  updateStatusLed();
+
   if (WiFi.status() != WL_CONNECTED) {
     cc320Connected   = false;
     waitingHeartbeat = false;
@@ -320,6 +399,7 @@ String readCC320Response(unsigned long timeoutMs = 1500) {
 bool sendCC320Command(const String& cmd) {
   if (WiFi.status() != WL_CONNECTED || !cc320Client.connected()) {
     cc320Connected = false;
+    triggerLedErrorFlash();
     return false;
   }
   clearPendingHeartbeat();
@@ -331,6 +411,7 @@ bool sendCC320Command(const String& cmd) {
 
   if (resp.length() == 0 && !cc320Client.connected()) {
     cc320Connected = false;
+    triggerLedErrorFlash();
     return false;
   }
   if (resp.length() > 0) {
@@ -339,6 +420,7 @@ bool sendCC320Command(const String& cmd) {
   }
   if (resp.indexOf("Err") != -1) {
     Serial.println("HATA: Komut CC320 tarafindan reddedildi!");
+    triggerLedErrorFlash();
     return false;
   }
   return true;
@@ -825,7 +907,7 @@ void changeTriggerScreen(int chIdx) {
         delay(800);
       } else {
         drawStatus("Hata Olustu!", "Degistirilemedi", true);
-        delay(1200);
+        delayWithLed(1200);
       }
       return;
     }
@@ -982,7 +1064,7 @@ void changeEncoderScreen() {
         delay(1000);
       } else {
         drawStatus("Hata!", "Encoder yazilamadi", true);
-        delay(1200);
+        delayWithLed(1200);
       }
       return;
     }
@@ -1058,7 +1140,7 @@ void changeFlagsScreen(int chIdx) {
         delay(800);
       } else {
         drawStatus("Hata!", "Bayrak yazilamadi");
-        delay(1200);
+        delayWithLed(1200);
       }
       return;
     }
@@ -1113,7 +1195,7 @@ void channelDetailScreen(int chIdx) {
           delay(800);
         } else {
           drawStatus("Hata!", "Gecikme yazilamadi");
-          delay(1200);
+          delayWithLed(1200);
         }
       }
       needRedraw = true;
@@ -1131,7 +1213,7 @@ void channelDetailScreen(int chIdx) {
           delay(800);
         } else {
           drawStatus("Hata!", "Darbe yazilamadi");
-          delay(1200);
+          delayWithLed(1200);
         }
       }
       needRedraw = true;
@@ -1226,7 +1308,7 @@ void generalSettingsScreen() {
             delay(900);
           } else {
             drawStatus("Hata!", "Periyot yazilamadi");
-            delay(1200);
+            delayWithLed(1200);
           }
         }
       } else {
@@ -1550,9 +1632,206 @@ void menuAction(int item) {
   }
 }
 
+//  Wi-Fi Hata / Kopma Nedeni Aciklayicilari (Serial Tani)
+const char* wifiReasonText(uint8_t reason) {
+  switch (reason) {
+    case 1:   return "Belirsiz hata (UNSPECIFIED)";
+    case 2:   return "Kimlik dogrulama suresi doldu (Sifre/WPA uyumsuz?)";
+    case 3:   return "AP baglantiyi sonlandirdi (AUTH_LEAVE)";
+    case 4:   return "Zaman asimi / hareketsizlik (ASSOC_EXPIRE)";
+    case 5:   return "AP kapasitesi dolu (ASSOC_TOOMANY)";
+    case 6:
+    case 7:   return "Yetkisiz paket (NOT_AUTHED/ASSOCED)";
+    case 8:   return "Istasyon ayrildi (ASSOC_LEAVE)";
+    case 13: case 14: case 16: case 17: case 18:
+    case 19: case 20: case 21: case 22:
+              return "Sifreleme/WPA uyumsuzlugu (WPA2-PSK/AES secin)";
+    case 15:  return "Sifre yanlis veya 4-Way Handshake zaman asimi";
+    case 23:  return "802.1X kimlik dogrulama hatasi";
+    case 24:  return "Sifreleme algoritmasi reddedildi";
+    case 200: return "Sinyal cok zayif / mesafe uzak (BEACON_TIMEOUT)";
+    case 201: return "Ag bulunamadi - 5GHz / menzil disi (NO_AP_FOUND)";
+    case 202: return "Sifre yanlis veya WPA3 reddi (AUTH_FAIL)";
+    case 203: return "Baglanti reddedildi - MAC filtresi/kanal/mesafe (ASSOC_FAIL)";
+    case 204: return "Sifre yanlis / el sikisma zaman asimi (HANDSHAKE_TIMEOUT)";
+    default:  return "Bilinmeyen neden";
+  }
+}
+
+const char* wifiStatusText(wl_status_t st) {
+  switch (st) {
+    case WL_IDLE_STATUS:     return "WL_IDLE_STATUS (Beklemede)";
+    case WL_NO_SSID_AVAIL:   return "WL_NO_SSID_AVAIL (Ag bulunamadi)";
+    case WL_SCAN_COMPLETED:  return "WL_SCAN_COMPLETED";
+    case WL_CONNECTED:       return "WL_CONNECTED (Bagli)";
+    case WL_CONNECT_FAILED:  return "WL_CONNECT_FAILED (Baglanti basarisiz)";
+    case WL_CONNECTION_LOST: return "WL_CONNECTION_LOST (Baglanti koptu)";
+    case WL_WRONG_PASSWORD:  return "WL_WRONG_PASSWORD (Sifre yanlis)";
+    case WL_DISCONNECTED:    return "WL_DISCONNECTED (Kopuk)";
+    default:                 return "Bilinmeyen durum";
+  }
+}
+
+void initWiFiDiagnostics() {
+  wifiConnectedHandler = WiFi.onStationModeConnected([](const WiFiEventStationModeConnected& evt) {
+    Serial.printf("[WiFi L2] AP'ye baglandi -> SSID: '%s' | Kanal: %d | Sinyal: %d dBm (DHCP IP bekleniyor...)\n",
+                  evt.ssid.c_str(), evt.channel, WiFi.RSSI());
+  });
+  wifiGotIpHandler = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP& evt) {
+    lastWifiDisconnectReason = 0;
+    Serial.printf("[WiFi IP] DHCP IP alindi -> IP: %s | GW: %s\n",
+                  evt.ip.toString().c_str(), evt.gw.toString().c_str());
+  });
+  wifiDisconnectHandler = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& evt) {
+    lastWifiDisconnectReason = evt.reason;
+    Serial.printf("[WiFi KOPMA] SSID: '%s' | Neden Kodu: %d -> %s\n",
+                  evt.ssid.c_str(), evt.reason, wifiReasonText(evt.reason));
+  });
+}
+
+//  Wi-Fi Baslangic Baglantisi (*: Tekrar Baglan, #: AP Portal Ac)
+bool openWiFiPortal() {
+  WiFi.persistent(false);
+  WiFi.disconnect();
+  WiFi.persistent(true);
+  delay(100);
+
+  WiFiManager wm;
+  wm.setDebugOutput(true);
+  wm.setConnectTimeout(20);
+  wm.setConnectRetries(1);
+  wm.setAPCallback([](WiFiManager* mgr) {
+    apPortalActive = true;
+    updateStatusLed();
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    u8g2.drawStr(8, 14, "GARDASOFT_AP");
+    u8g2.drawHLine(0, 16, 128);
+    u8g2.setFont(u8g2_font_6x10_tr);
+    u8g2.drawStr(10, 30, "IP: 192.168.4.1");
+    u8g2.drawStr(10, 42, "Ag secin, baglanin");
+    u8g2.sendBuffer();
+    Serial.println("[WiFiManager] Portal acildi: GARDASOFT_AP");
+  });
+  wm.setSaveConfigCallback([]() {
+    apPortalActive = false;
+    updateStatusLed();
+    Serial.println("[WiFiManager] Yeni ag kaydedildi.");
+    drawStatus("Kaydedildi!", "Baglaniyor...");
+  });
+
+  apPortalActive = true;
+  updateStatusLed();
+  bool ok = wm.startConfigPortal("GARDASOFT_AP");
+  apPortalActive = false;
+  updateStatusLed();
+  return ok;
+}
+
+bool connectWiFiStartup() {
+  WiFi.persistent(true);
+  WiFi.mode(WIFI_STA);
+  delay(50);
+
+  // Kayitli ag yoksa direkt AP portalini ac
+  if (WiFi.SSID().length() == 0) {
+    Serial.println("[WiFi] Kayitli ag yok, AP portali aciliyor...");
+    return openWiFiPortal();
+  }
+
+  while (true) {
+    String savedSsid = WiFi.SSID();
+    Serial.print("[WiFi] Kayitli aga baglaniliyor: ");
+    Serial.println(savedSsid);
+
+    WiFi.begin();
+
+    unsigned long startMs = millis();
+    const unsigned long timeoutMs = 15000; // Tek deneme, 15 sn
+    int lastSec = -1;
+
+    while (millis() - startMs < timeoutMs) {
+      updateStatusLed();
+
+      if (WiFi.status() == WL_CONNECTED) {
+        return true;
+      }
+
+      // Kullanici beklemek istemezse # ile direkt AP portali ac
+      char k = readKey();
+      if (k == '#') {
+        Serial.println("[WiFi] Kullanici # basti -> AP portali aciliyor");
+        return openWiFiPortal();
+      }
+
+      int secLeft = (int)((timeoutMs - (millis() - startMs) + 999) / 1000);
+      if (secLeft != lastSec) {
+        lastSec = secLeft;
+        u8g2.clearBuffer();
+        u8g2.setFont(u8g2_font_7x13B_tr);
+        u8g2.drawStr(2, 11, "WiFi Baglaniyor");
+        u8g2.drawHLine(0, 13, 128);
+
+        u8g2.setFont(u8g2_font_6x10_tr);
+        String ssidLine = savedSsid;
+        if (ssidLine.length() > 19) ssidLine = ssidLine.substring(0, 19);
+        u8g2.drawStr(4, 28, ssidLine.c_str());
+
+        char tBuf[24];
+        snprintf(tBuf, sizeof(tBuf), "Bekleniyor... %dsn", secLeft);
+        u8g2.drawStr(4, 42, tBuf);
+
+        u8g2.setFont(u8g2_font_4x6_tr);
+        u8g2.drawStr(2, 62, "#:Bekleme / AP Portal Ac");
+        u8g2.sendBuffer();
+      }
+
+      delay(15);
+    }
+
+    // Sure doldu, baglanamadi (kayitli agi silmeden baglantiyi durdur)
+    wl_status_t failStatus = WiFi.status();
+    Serial.printf("[WiFi HATA] Kayitli aga baglanilamadi | Durum: %s | Son Kopma Kodu: %d (%s)\n",
+                  wifiStatusText(failStatus), lastWifiDisconnectReason, wifiReasonText(lastWifiDisconnectReason));
+    WiFi.persistent(false);
+    WiFi.disconnect();
+    WiFi.persistent(true);
+
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    u8g2.drawStr(2, 11, "WiFi Baglanamadi");
+    u8g2.drawHLine(0, 13, 128);
+
+    u8g2.setFont(u8g2_font_6x10_tr);
+    String ssidLine = savedSsid;
+    if (ssidLine.length() > 19) ssidLine = ssidLine.substring(0, 19);
+    u8g2.drawStr(4, 28, ssidLine.c_str());
+    u8g2.drawStr(4, 42, "*: Tekrar Baglan");
+    u8g2.drawStr(4, 54, "#: AP Portal Ac");
+    u8g2.sendBuffer();
+
+    while (true) {
+      updateStatusLed();
+      char k = readKey();
+      if (k == '*') {
+        Serial.println("[WiFi] Kullanici * basti -> Kayitli aga tekrar baglaniliyor");
+        break;
+      } else if (k == '#') {
+        Serial.println("[WiFi] Kullanici # basti -> AP portali aciliyor");
+        return openWiFiPortal();
+      }
+      delay(15);
+    }
+  }
+}
+
 //  Setup 
 void setup() {
   Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  setLed(false); // Baslangicta sonuk
+  initWiFiDiagnostics();
+
   Wire.begin(4, 5); // SDA=D2(GPIO4), SCL=D1(GPIO5)
   u8g2.begin();
 
@@ -1568,43 +1847,18 @@ void setup() {
   u8g2.sendBuffer();
   delay(1200);
 
-  WiFi.persistent(true);
-
-  drawStatus("WiFi Baglaniyor", "Kayitli ag...");
-
-  WiFiManager wm;
-  wm.setDebugOutput(true);
-  wm.setConnectTimeout(60);
-  wm.setConnectRetries(2);
-  wm.setAPCallback([](WiFiManager* mgr) {
-    u8g2.clearBuffer();
-    u8g2.setFont(u8g2_font_7x13B_tr);
-    u8g2.drawStr(8, 14, "GARDASOFT_AP");
-    u8g2.drawHLine(0, 16, 128);
-    u8g2.setFont(u8g2_font_6x10_tr);
-    u8g2.drawStr(10, 30, "IP: 192.168.4.1");
-    u8g2.drawStr(10, 42, "Ag secin, baglanin");
-    u8g2.sendBuffer();
-    Serial.println("[WiFiManager] Portal acildi: GARDASOFT_AP");
-  });
-  wm.setSaveConfigCallback([]() {
-    Serial.println("[WiFiManager] Yeni ag kaydedildi.");
-    drawStatus("Kaydedildi!", "Baglaniyor...");
-  });
-
-  bool wmOK = wm.autoConnect("GARDASOFT_AP");
+  bool wmOK = connectWiFiStartup();
 
   if (wmOK) {
     Serial.print("[WiFi] Baglandi! IP: "); Serial.println(WiFi.localIP());
     drawStatus("WiFi Baglandi!", WiFi.localIP().toString().c_str());
-    delay(800);
+    delayWithLed(800);
     // Direkt CC320 ekranina gec
     startIPSelectScreen();
   } else {
-    // autoConnect hic donmemeli ama garanti icin
     Serial.println("[WiFi] HATA: Baglanti kurulamadi!");
     drawStatus("WiFi Hatasi!", "Menuye donuluyor", true);
-    delay(1500);
+    delayWithLed(1500);
   }
 
   drawMenu();

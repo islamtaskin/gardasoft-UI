@@ -6,7 +6,10 @@ Bu proje; endüstriyel aydınlatma ve zamanlama kontrolcüsü olan **Gardasoft C
 
 ## 🚀 Özellikler
 
-- **Kablosuz Bağlantı:** Dahili **WiFiManager** portalı sayesinde kodda Wi-Fi bilgisi girmeye gerek kalmadan sahada herhangi bir ağa kolayca bağlanma.
+- **Hızlı ve İnteraktif Kablosuz Bağlantı:** Açılışta kayıtlı ağa tek seferde (15 sn) bağlanmayı dener; beklemek istemezseniz `#` ile anında **WiFiManager (`GARDASOFT_AP`)** portalını açabilir, bağlanamazsa `*` ile tekrar deneyebilirsiniz.
+- **Dahili Durum LED'i (`LED_BUILTIN`):** Ekranı ve tuş takımını bekletmeyen (`millis()` tabanlı) LED sinyalleri ile Wi-Fi, Gardasoft bağlantısı, komut hatası ve AP kurulum modu anlık olarak izlenir.
+- **Canlı Durum Göstergesi & Heartbeat:** Tüm ekranların sağ üst köşesinde canlı Wi-Fi sinyal gücü (`dBm`) ve Gardasoft bağlantı kutusu (`[G]`) yalnızca değer değiştiğinde kısmi güncelleme (`updateDisplayArea`) ile yenilenir; bağlantı 5 sn yanıt takipli `VR` heartbeat ile izlenir.
+- **Wi-Fi Bağlantı Tanı Kayıtları:** Seri Monitör (`115200` baud) üzerinden bağlantı kopma neden kodları (IEEE 802.11), sinyal gücü ve DHCP IP durumu Türkçe açıklamalarla raporlanır.
 - **Hızlı IP Yönetimi:** LittleFS üzerinde saklanan son bağlanılan IP ve geçmiş 3 IP hafızası.
 - **8 Bağımsız Kanal Yönetimi:** 
   - Gecikme süresi (**DL / Delay**) okuma ve milisaniye bazında anlık güncelleme.
@@ -46,7 +49,19 @@ ESP8266 üzerindeki standart I2C hattı hem ekran hem de tuş takımı genişlet
 | **D2 (GPIO4)** | SDA | SDA | Ortak I2C Veri |
 | **D1 (GPIO5)** | SCL | SCL | Ortak I2C Saat |
 
-> **Not:** PCF8574 adres jumper'ları (A0, A1, A2) varsayılan olarak `0x20` adresine ayarlıdır.
+> **Not:** PCF8574 adres jumper'ları (A0, A1, A2) varsayılan olarak `0x20` adresine ayarlıdır. ESP8266 üzerindeki dahili mavi LED (`LED_BUILTIN` / `D4 - GPIO2`, active-LOW) durum göstergesi olarak kullanılır.
+
+---
+
+## 💡 Durum LED'i Sinyalleri (`LED_BUILTIN`)
+
+| Durum | LED Sinyali |
+|---|---|
+| Her şey normal (Wi-Fi + CC320 bağlı) | Sönük |
+| Wi-Fi var, Gardasoft CC320 kopuk / bağlı değil | Yavaş yanıp sönme (`700 ms`) |
+| Wi-Fi kopuk (`WL_CONNECTED` değil) | Hızlı yanıp sönme (`150 ms`) |
+| Komut / iletişim hatası (`Err` veya bağlantı hatası) | 3 kez hızlı flaş (`100 ms`) |
+| `GARDASOFT_AP` kurulum portalı açık | Sabit yanık |
 
 ---
 
@@ -90,10 +105,12 @@ Projeyi derlemek için Arduino IDE Kütüphane Yöneticisi üzerinden aşağıda
 2. `espd1mini.ino` dosyasını Arduino IDE ile açın.
 3. Kart yöneticisinden **LOLIN(WEMOS) D1 R2 & mini** veya **NodeMCU 1.0 (ESP-12E Module)** seçin.
 4. Kodu cihaza yükleyin.
-5. Cihaz açıldığında daha önce kayıtlı bir Wi-Fi ağı bulamazsa ekranda `GARDASOFT_AP` portalı açılacaktır:
-   - Telefonunuzdan veya bilgisayarınızdan `GARDASOFT_AP` Wi-Fi ağına bağlanın.
-   - Tarayıcınızda otomatik açılan ekrandan (veya `192.168.4.1`) fabrikanızdaki / yerel ağınızdaki Wi-Fi adını ve şifresini girip kaydedin.
+5. Cihaz açıldığında kayıtlı bir Wi-Fi ağı varsa 15 sn boyunca bağlanmayı dener:
+   - Beklemek istemezseniz `#` tuşuna basarak anında `GARDASOFT_AP` portalını açabilirsiniz.
+   - Bağlantı sağlanamazsa `*` ile kayıtlı ağa tekrar bağlanmayı deneyebilir veya `#` ile `GARDASOFT_AP` portalını açabilirsiniz.
+   - Hiç kayıtlı ağ yoksa `GARDASOFT_AP` portalı otomatik açılır; `192.168.4.1` üzerinden yerel Wi-Fi adını ve şifresini kaydedin.
 6. Cihaz yerel ağa bağlandıktan sonra OLED ekranından Gardasoft CC320 IP adresini seçin veya girin. Bağlantı sağlandığında tüm kanal bilgileri otomatik çekilecektir.
+7. Bağlantı ve komut tanı kayıtlarını görmek için Arduino IDE Seri Monitör'ü **115200 baud** hızında açabilirsiniz.
 
 ---
 
